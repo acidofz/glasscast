@@ -29,6 +29,9 @@ class GlassesVideoSource : VideoSource() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var job: Job? = null
     private var surface: Surface? = null
+    private var texture: SurfaceTexture? = null
+    private var bufW = 0
+    private var bufH = 0
 
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
     private val dimPaint = Paint().apply { color = Color.argb(150, 0, 0, 0) }
@@ -39,7 +42,8 @@ class GlassesVideoSource : VideoSource() {
 
     override fun start(surfaceTexture: SurfaceTexture) {
         stop()
-        surfaceTexture.setDefaultBufferSize(width, height)
+        texture = surfaceTexture
+        resizeIfNeeded()
         surface = Surface(surfaceTexture)
         val period = 1000L / fps.coerceIn(1, 60)
         job = scope.launch {
@@ -52,7 +56,22 @@ class GlassesVideoSource : VideoSource() {
         }
     }
 
+    /**
+     * The encoder can be re-prepared with a new size (9:16 <-> 16:9) while this source keeps running
+     * on the same SurfaceTexture. Without resizing its buffer we would paint a portrait-sized canvas
+     * that GL then stretches to the new shape.
+     */
+    private fun resizeIfNeeded() {
+        val t = texture ?: return
+        if (width > 0 && height > 0 && (width != bufW || height != bufH)) {
+            t.setDefaultBufferSize(width, height)
+            bufW = width
+            bufH = height
+        }
+    }
+
     private fun drawOnce() {
+        resizeIfNeeded()
         val s = surface ?: return
         val canvas: Canvas = try {
             s.lockHardwareCanvas()
@@ -111,6 +130,9 @@ class GlassesVideoSource : VideoSource() {
         job = null
         surface?.release()
         surface = null
+        texture = null
+        bufW = 0
+        bufH = 0
     }
 
     override fun release() {

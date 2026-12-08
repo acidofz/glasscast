@@ -109,8 +109,7 @@ object StreamController : ConnectChecker {
         videoSource.landscape = landscape
         if (prepared == quality to landscape) return true
         if (rtmp.isStreaming) return false
-        val wasPreviewing = rtmp.isOnPreview
-        if (wasPreviewing) rtmp.stopPreview()
+        if (rtmp.isOnPreview) rtmp.stopPreview()
         val ok = try {
             rtmp.prepareVideo(
                 width = quality.width(landscape),
@@ -125,6 +124,10 @@ object StreamController : ConnectChecker {
             false
         }
         prepared = if (ok) quality to landscape else null
+        if (ok) {
+            // Keep the GL preview at the stream's own size so nothing gets squeezed.
+            runCatching { rtmp.getGlInterface().setPreviewResolution(quality.width(landscape), quality.height(landscape)) }
+        }
         if (!ok) say("Телефон не поддерживает такие настройки видео")
         return ok
     }

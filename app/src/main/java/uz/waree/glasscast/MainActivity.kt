@@ -20,7 +20,11 @@ import com.meta.wearable.dat.core.Wearables
 import com.meta.wearable.dat.core.types.Permission
 import com.meta.wearable.dat.core.types.PermissionStatus
 import com.meta.wearable.dat.core.types.RegistrationState
+import com.meta.wearable.dat.core.types.Device
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import uz.waree.glasscast.databinding.ActivityMainBinding
@@ -33,6 +37,14 @@ class MainActivity : ComponentActivity() {
 
     private val androidPerms = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
         if (res.values.any { !it }) toast("Без разрешений на микрофон и Bluetooth стрим не заработает")
+        startDatIfAllowed()
+    }
+
+    private fun hasBluetooth() = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+        ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+
+    private fun startDatIfAllowed() {
+        if (hasBluetooth()) c.initDat()
     }
 
     private val glassesCameraPerm = registerForActivityResult(Wearables.RequestPermissionContract()) { result ->
@@ -62,7 +74,7 @@ class MainActivity : ComponentActivity() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) add(Manifest.permission.BLUETOOTH_CONNECT)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.POST_NOTIFICATIONS)
         }.filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
-        if (need.isNotEmpty()) androidPerms.launch(need.toTypedArray())
+        if (need.isNotEmpty()) androidPerms.launch(need.toTypedArray()) else startDatIfAllowed()
     }
 
     // ------------------------------------------------------------ controls
@@ -111,6 +123,20 @@ class MainActivity : ComponentActivity() {
         b.btnGlasses.setOnClickListener {
             if (c.glasses.value == GlassesState.OFF) connectGlasses() else c.disconnectGlasses()
         }
+        b.btnGlasses.setOnLongClickListener {
+            if (!c.datReady.value) return@setOnLongClickListener true
+            c.disconnectGlasses()
+            Wearables.startUnregistration(this)
+            toast("Отвязываю очки. Потом нажми «Подключить очки», чтобы привязать заново")
+            true
+        }
+        b.tvDiag.setOnClickListener {
+            if (!c.datReady.value) return@setOnClickListener
+            when {
+                c.needsGlassesAppUpdate.value -> Wearables.openDATGlassesAppUpdate(this)
+                diagNeedsFirmware -> Wearables.openFirmwareUpdate(this)
+            }
+        }
         b.btnLive.setOnClickListener {
             if (c.isLive || c.live.value != LiveState.OFFLINE) {
                 c.stopLive()
@@ -137,6 +163,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun connectGlasses() {
+        if (!c.datReady.value) {
+            if (!hasBluetooth()) askAndroidPermissions() else c.initDat()
+            if (!c.datReady.value) return
+        }
         lifecycleScope.launch {
             if (Wearables.registrationState.value != RegistrationState.REGISTERED) {
                 toast("Открываю Meta AI, чтобы привязать очки")
@@ -210,7 +240,9 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch { c.messages.collect { toast(it) } }
+                launch { c.datReady.first { it }; observeDiagnostics() }
                 launch {
+                    c.datReady.first { it }
                     combine(c.glasses, Wearables.registrationState) { g, r -> g to r }.collect { (g, r) ->
                         val (text, color) = when {
                             r != RegistrationState.REGISTERED -> "Очки не привязаны" to R.color.muted
@@ -264,6 +296,48 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    // ------------------------------------------------------------ diagnostics
+
+    private var diagNeedsFirmware = false
+
+    /** One line that says what the SDK sees: registration, devices, link and compatibility. */
+    private suspend fun observeDiagnostics() = coroutineScope {
+        val meta = mutableMapOf<Any, Device>()
+        val jobs = mutableMapOf<Any, Job>()
+        fun render(reg: Any?, count: Int) {
+            val d = meta.values.firstOrNull()
+            val link = d?.linkState?.toString()
+            val compat = d?.compatibility?.toString()
+            diagNeedsFirmware = compat?.contains("UPDATE") == true
+            val parts = mutableListOf("привязка: ${reg ?: "?"}", "очков видно: $count")
+            if (d != null) {
+                parts += "${d.name}: $link"
+                parts += "совместимость: $compat"
+            }
+            var text = parts.joinToString(" · ")
+            if (count == 0) text += "\nЕсли 0: Developer Mode в Meta AI, очки надеты и «Connected». Долгое нажатие «Подключить очки» — привязать заново"
+            if (diagNeedsFirmware) text += "\nНужно обновить прошивку очков — нажми сюда"
+            if (c.needsGlassesAppUpdate.value) text += "\nНужно обновить приложение на очках — нажми сюда"
+            b.tvDiag.text = text
+        }
+        var reg: Any? = null
+        var count = 0
+        launch { Wearables.registrationState.collect { reg = it; render(reg, count) } }
+        launch { c.needsGlassesAppUpdate.collect { render(reg, count) } }
+        Wearables.devices.collect { ids ->
+            count = ids.size
+            (jobs.keys - ids.toSet()).forEach { id -> jobs.remove(id)?.cancel(); meta.remove(id) }
+            ids.forEach { id ->
+                jobs.getOrPut(id) {
+                    launch {
+                        Wearables.devicesMetadata[id]?.collect { dev -> meta[id] = dev; render(reg, count) }
+                    }
+                }
+            }
+            render(reg, count)
         }
     }
 

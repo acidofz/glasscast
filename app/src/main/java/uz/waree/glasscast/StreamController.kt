@@ -44,7 +44,7 @@ object StreamController : ConnectChecker {
 
     private const val TAG = "GlassCast"
     private const val NO_DEVICE_HINT =
-        "Очки не видны приложению. Включи Developer Mode в Meta AI, надень очки и проверь, что они подключены к телефону"
+        "Приложение не видит очки. Смотри строку диагностики под заголовком"
 
     private lateinit var app: Context
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -75,6 +75,21 @@ object StreamController : ConnectChecker {
 
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val messages = _messages.asSharedFlow()
+
+    private val _datReady = MutableStateFlow(false)
+    val datReady = _datReady.asStateFlow()
+
+    /** Starts the Meta DAT SDK. Call only after BLUETOOTH_CONNECT is granted. */
+    fun initDat() {
+        if (_datReady.value) return
+        Wearables.initialize(app)
+            .onSuccess { _datReady.value = true }
+            .onFailure { error, _ -> say("Не удалось запустить SDK очков: ${error.description}") }
+    }
+
+    /** Set when the glasses report that their on-glasses DAT app must be updated. */
+    private val _needsGlassesAppUpdate = MutableStateFlow(false)
+    val needsGlassesAppUpdate = _needsGlassesAppUpdate.asStateFlow()
 
     fun init(context: Context) {
         app = context.applicationContext
@@ -127,6 +142,10 @@ object StreamController : ConnectChecker {
 
     fun connectGlasses(quality: Quality) {
         if (session != null || _glasses.value == GlassesState.CONNECTING) return
+        if (!_datReady.value) {
+            say("SDK очков не запущен: разреши Bluetooth и перезапусти приложение")
+            return
+        }
         _glasses.value = GlassesState.CONNECTING
         scope.launch {
             // Right after start the SDK may not have discovered the glasses yet: wait a little.
@@ -140,7 +159,10 @@ object StreamController : ConnectChecker {
                 onSuccess = { s ->
                     session = s
                     sessionJobs += scope.launch {
-                        s.errors.collect { error -> say("Очки: ${error.description}") }
+                        s.errors.collect { error ->
+                            if (error.toString().contains("UPDATE_REQUIRED")) _needsGlassesAppUpdate.value = true
+                            say("Очки: ${error.description}")
+                        }
                     }
                     sessionJobs += scope.launch {
                         s.state.collect { state ->
@@ -153,6 +175,7 @@ object StreamController : ConnectChecker {
                 onFailure = { error, _ ->
                     _glasses.value = GlassesState.OFF
                     val d = error.description
+                    if (error.toString().contains("UPDATE_REQUIRED")) _needsGlassesAppUpdate.value = true
                     say(if (d.contains("eligible", ignoreCase = true)) NO_DEVICE_HINT else "Не удалось подключиться к очкам: $d")
                 },
             )

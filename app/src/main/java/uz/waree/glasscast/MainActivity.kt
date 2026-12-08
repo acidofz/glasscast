@@ -304,7 +304,7 @@ class MainActivity : ComponentActivity() {
     private var diagNeedsFirmware = false
 
     /** One line that says what the SDK sees: registration, devices, link and compatibility. */
-    private suspend fun observeDiagnostics() = coroutineScope {
+    private suspend fun observeDiagnostics(): Unit = coroutineScope {
         val meta = mutableMapOf<Any, Device>()
         val jobs = mutableMapOf<Any, Job>()
         fun render(reg: Any?, count: Int) {

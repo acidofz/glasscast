@@ -1,0 +1,12 @@
+<resources>
+    <color name="bg">#0E0F12</color>
+    <color name="surface">#17191E</color>
+    <color name="surface2">#21242B</color>
+    <color name="line">#2C3038</color>
+    <color name="ink">#ECEEF2</color>
+    <color name="muted">#8D94A3</color>
+    <color name="accent">#9146FF</color>
+    <color name="live">#FF3B3B</color>
+    <color name="good">#3DD68C</color>
+    <color name="warn">#F5B544</color>
+</resources>

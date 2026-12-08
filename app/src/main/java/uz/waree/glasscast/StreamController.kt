@@ -29,7 +29,9 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 enum class GlassesState { OFF, CONNECTING, WAITING_VIDEO, STREAMING, PAUSED }
 enum class LiveState { OFFLINE, CONNECTING, LIVE, RECONNECTING }
@@ -41,6 +43,8 @@ enum class LiveState { OFFLINE, CONNECTING, LIVE, RECONNECTING }
 object StreamController : ConnectChecker {
 
     private const val TAG = "GlassCast"
+    private const val NO_DEVICE_HINT =
+        "Очки не видны приложению. Включи Developer Mode в Meta AI, надень очки и проверь, что они подключены к телефону"
 
     private lateinit var app: Context
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -122,27 +126,37 @@ object StreamController : ConnectChecker {
     // ---------------------------------------------------------------- glasses
 
     fun connectGlasses(quality: Quality) {
-        if (session != null) return
+        if (session != null || _glasses.value == GlassesState.CONNECTING) return
         _glasses.value = GlassesState.CONNECTING
-        Wearables.createSession(AutoDeviceSelector()).fold(
-            onSuccess = { s ->
-                session = s
-                sessionJobs += scope.launch {
-                    s.errors.collect { error -> say("Очки: ${error.description}") }
-                }
-                sessionJobs += scope.launch {
-                    s.state.collect { state ->
-                        Log.i(TAG, "session state $state")
-                        if (state == DeviceSessionState.STARTED && camera == null) attachCamera(s, quality)
-                    }
-                }
-                s.start()
-            },
-            onFailure = { error, _ ->
+        scope.launch {
+            // Right after start the SDK may not have discovered the glasses yet: wait a little.
+            val found = withTimeoutOrNull(10_000) { Wearables.devices.first { it.isNotEmpty() } }
+            if (found == null) {
                 _glasses.value = GlassesState.OFF
-                say("Не удалось подключиться к очкам: ${error.description}")
-            },
-        )
+                say(NO_DEVICE_HINT)
+                return@launch
+            }
+            Wearables.createSession(AutoDeviceSelector()).fold(
+                onSuccess = { s ->
+                    session = s
+                    sessionJobs += scope.launch {
+                        s.errors.collect { error -> say("Очки: ${error.description}") }
+                    }
+                    sessionJobs += scope.launch {
+                        s.state.collect { state ->
+                            Log.i(TAG, "session state $state")
+                            if (state == DeviceSessionState.STARTED && camera == null) attachCamera(s, quality)
+                        }
+                    }
+                    s.start()
+                },
+                onFailure = { error, _ ->
+                    _glasses.value = GlassesState.OFF
+                    val d = error.description
+                    say(if (d.contains("eligible", ignoreCase = true)) NO_DEVICE_HINT else "Не удалось подключиться к очкам: $d")
+                },
+            )
+        }
     }
 
     private fun attachCamera(s: DeviceSession, quality: Quality) {

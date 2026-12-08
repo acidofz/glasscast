@@ -4,7 +4,6 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.SurfaceTexture
 import android.view.Surface
@@ -33,10 +32,6 @@ class GlassesVideoSource : VideoSource() {
 
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
     private val dimPaint = Paint().apply { color = Color.argb(150, 0, 0, 0) }
-    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(200, 255, 255, 255)
-        textAlign = Paint.Align.CENTER
-    }
     private var blurSrc: Bitmap? = null
     private var blurFrom: Bitmap? = null
 
@@ -69,11 +64,7 @@ class GlassesVideoSource : VideoSource() {
             val ch = canvas.height.toFloat()
             canvas.drawColor(Color.BLACK)
             val bmp = frame
-            if (bmp == null || bmp.isRecycled) {
-                textPaint.textSize = ch / 28f
-                canvas.drawText("Ждём картинку с очков…", cw / 2, ch / 2, textPaint)
-                return
-            }
+            if (bmp == null || bmp.isRecycled) return  // black until the glasses send a frame
             val bw = bmp.width.toFloat()
             val bh = bmp.height.toFloat()
             val frameIsPortrait = bh >= bw
